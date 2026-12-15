@@ -809,18 +809,29 @@ do_revise() {
 # ---------------------------------------------------------------------------------------------
 
 # Open blockers of issue <n> (native dependencies + "blocked by / depends on #N" in <body>).
+# Fails closed: a lookup that errors (GitHub 5xx, timeouts) counts as a blocker for this tick,
+# printed as "<m>?" (or "dependencies?"), so a flaky API can't start a blocked issue. Only a
+# 404 for a referenced issue (deleted, or a typo) means it isn't a blocker.
 open_blockers() {
-  local n=$1 body=$2 m state
+  local n=$1 body=$2 m state deps
   {
-    { api_all "repos/$R/issues/$n/dependencies/blocked_by?per_page=100" 2>/dev/null || echo '[]'; } |
-      jq -r '.[] | select(.state == "open") | .number'
+    if deps=$(api_all "repos/$R/issues/$n/dependencies/blocked_by?per_page=100"); then
+      jq -r '.[] | select(.state == "open") | .number' <<<"$deps"
+    else
+      log "#$n: couldn't read its dependencies; treating it as blocked this tick"
+      echo 'dependencies?'
+    fi
     for m in $(grep -oiE '(blocked by|depends on)[: ]*#[0-9]+([ ,]*(and|&)?[ ,]*#[0-9]+)*' <<<"$body" | grep -oE '[0-9]+' | sort -u); do
       [[ $m == "$n" ]] && continue
-      state=$(api "repos/$R/issues/$m" -q .state 2>/dev/null || echo missing)
-      [[ $state == open ]] && echo "$m"
+      if state=$(api "repos/$R/issues/$m" -q .state 2>&1); then
+        [[ $state == open ]] && echo "$m"
+      elif [[ $state != *'HTTP 404'* ]]; then
+        log "#$n: couldn't read the state of #$m (${state//$'\n'/ }); treating it as a blocker this tick"
+        echo "$m?"
+      fi
     done
     true
-  } | sort -nu | paste -sd' ' -
+  } | sort -u | paste -sd' ' -
 }
 
 pick_issue() {
